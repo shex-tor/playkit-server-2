@@ -47,13 +47,6 @@ app.use(compression());
 app.use(express.json({ limit: '10mb' }));
 app.use(express.static('public'));
 
-// Rate limiting
-const limiter = rateLimit({
-    windowMs: 15 * 60 * 1000, // 15 minutes
-    max: 100,
-    message: { error: 'Too many requests, please try again later.' }
-});
-app.use('/api/', limiter);
 
 // =============================================================================
 // CONFIGURATION — API keys live here only, never in the frontend
