@@ -12,6 +12,7 @@ const axiosRetry = require('axios-retry').default;
 const cheerio = require('cheerio');
 const crypto = require('crypto');
 const NodeCache = require('node-cache');
+const rateLimit = require('express-rate-limit');
 const compression = require('compression');
 const os = require('os');
 const { URL } = require('url');
@@ -46,6 +47,14 @@ app.use(compression());
 app.use(express.json({ limit: '10mb' }));
 app.use(express.static('public'));
 
+// Rate limiting
+const limiter = rateLimit({
+    windowMs: 15 * 60 * 1000, // 15 minutes
+    max: 100,
+    message: { error: 'Too many requests, please try again later.' }
+});
+app.use('/api/', limiter);
+
 // =============================================================================
 // CONFIGURATION — API keys live here only, never in the frontend
 // =============================================================================
@@ -54,6 +63,10 @@ const YT_KEY   = 'AIzaSyB3YRLnHIsJyzcktFLBROO-UkfW5wKwD-Q';
 
 const TMDB_BASE = 'https://api.themoviedb.org/3';
 const YT_BASE   = 'https://www.googleapis.com/youtube/v3';
+
+// ThePornDB — Adults Only category (key stays server-side, never sent to browser)
+const ADULT_KEY = process.env.ADULT_API_KEY || 'biLM0HQcWMPECK5j1g2boMW5XafwDeCMioQY0Dpx61badec2';
+const PDB_BASE  = 'https://api.theporndb.net';
 
 const USER_AGENTS = [
     'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
@@ -1114,6 +1127,83 @@ app.get('/api/tmdb/*', async (req, res) => {
     }
 });
 
+// =============================================================================
+// THEPORNDB PROXY  — Adults Only category
+// Sits behind /api/pdb/* so the Bearer token never touches the browser.
+// Normalises PDB's response shape into the same TMDB-style envelope the
+// frontend already understands: { results:[], total_pages, total_results }
+// Each item is mapped to: { id, title, overview, poster_path, release_date,
+//   vote_average, _isPDB:true } so existing card/modal rendering just works.
+// =============================================================================
+app.get('/api/pdb/*', async (req, res) => {
+    try {
+        const pdbPath = req.params[0];           // e.g. "scenes" or "movies"
+        const { page = 1, ...rest } = req.query; // pull page out, pass the rest
+
+        // Build query string — PDB uses ?page= for pagination
+        const qs  = new URLSearchParams({ ...rest, page }).toString();
+        const url = `${PDB_BASE}/${pdbPath}?${qs}`;
+
+        const response = await axios.get(url, {
+            timeout: 15000,
+            headers: {
+                'Authorization': `Bearer ${ADULT_KEY}`,
+                'Accept': 'application/json',
+                'Content-Type': 'application/json'
+            }
+        });
+
+        const raw  = response.data;
+
+        // PDB wraps results in { data:[], meta:{ pagination:{} } }
+        const items      = Array.isArray(raw.data) ? raw.data : [];
+        const pagination = raw.meta?.pagination || {};
+        const totalPages = pagination.total_pages || Math.ceil((pagination.total || items.length) / (pagination.per_page || 25)) || 1;
+
+        // Normalise each item into the shape the frontend card renderer expects
+        const results = items.map(item => {
+            // Grab the best available poster image
+            const poster = item.poster
+                || item.posters?.[0]?.url
+                || item.image
+                || item.background_image
+                || null;
+
+            // Strip the TMDB-style leading slash if the URL is already absolute
+            const poster_path = poster
+                ? (poster.startsWith('http') ? poster : null)
+                : null;
+
+            return {
+                id:           item.id || item._id || Math.random(),
+                title:        item.title || item.name || 'Untitled',
+                overview:     item.description || item.synopsis || '',
+                // If poster is a full URL we store it in _pdbPoster and leave
+                // poster_path null so the card renderer falls through to our
+                // custom handling below
+                poster_path:  null,
+                _pdbPoster:   poster_path,
+                release_date: item.date || item.release_date || '',
+                vote_average: item.rating ? parseFloat(item.rating) : null,
+                _isPDB:       true,
+                _pdbSlug:     item.slug || null,
+                _pdbType:     pdbPath   // "scenes" | "movies"
+            };
+        });
+
+        res.json({
+            results,
+            total_pages:   totalPages,
+            total_results: pagination.total || results.length,
+            page:          parseInt(page, 10)
+        });
+
+    } catch (error) {
+        logError('PDB_PROXY', error);
+        res.status(error.response?.status || 500).json({ error: error.message });
+    }
+});
+
 // YouTube Proxy
 app.get('/api/youtube/*', async (req, res) => {
     try {
@@ -1420,79 +1510,6 @@ app.post('/api/cache/clear', (req, res) => {
     linkCache.flushAll();
     saveCacheToDisk();
     res.json({ success: true, message: 'Cache cleared' });
-});
-
-// =============================================================================
-// LOCAL MOVIE FILES — served directly from the server root folder.
-// Add an entry here for every MKV/MP4 you have on disk.
-// =============================================================================
-const LOCAL_MOVIES = [
-    {
-        // Spider-Man: Brand New Day (2026) — 1080p TELESYNC
-        match: (title) => /spider/i.test(title) && /brand.new.day|brand new day/i.test(title),
-        file:  path.join(__dirname, 'Spider-Man.Brand.New.Day.2026.V3.1080p.TELESYNC.x264-DKS.mkv'),
-        filename: 'Spider-Man.Brand.New.Day.2026.V3.1080p.TELESYNC.x264-DKS.mkv',
-        quality: '1080p'
-    }
-];
-
-// GET /api/local-download/check?title=<movieTitle>
-// Lightweight check — lets the frontend know whether a local download exists.
-app.get('/api/local-download/check', (req, res) => {
-    const { title } = req.query;
-    if (!title) return res.status(400).json({ error: 'Missing title parameter' });
-    const entry = LOCAL_MOVIES.find(m => m.match(title));
-    if (!entry || !fs.existsSync(entry.file)) {
-        return res.json({ available: false });
-    }
-    const stat = fs.statSync(entry.file);
-    res.json({
-        available: true,
-        filename:  entry.filename,
-        quality:   entry.quality,
-        size:      stat.size,
-        sizeText:  (stat.size / 1e9).toFixed(2) + ' GB'
-    });
-});
-
-// GET /api/local-download?title=<movieTitle>
-// Streams the local MKV to the browser as an attachment. Supports Range requests.
-app.get('/api/local-download', (req, res) => {
-    const { title } = req.query;
-    if (!title) return res.status(400).json({ error: 'Missing title parameter' });
-    const entry = LOCAL_MOVIES.find(m => m.match(title));
-    if (!entry) return res.status(404).json({ error: 'No local file configured for this title' });
-    if (!fs.existsSync(entry.file)) {
-        logError('LOCAL_DOWNLOAD', new Error('File not found on disk'), { file: entry.file, title });
-        return res.status(404).json({ error: 'File not found on disk', file: entry.filename });
-    }
-    const stat  = fs.statSync(entry.file);
-    const total = stat.size;
-    const range = req.headers.range;
-    if (range) {
-        const [startStr, endStr] = range.replace(/bytes=/, '').split('-');
-        const start = parseInt(startStr, 10);
-        const end   = endStr ? parseInt(endStr, 10) : total - 1;
-        const chunkSize = end - start + 1;
-        res.writeHead(206, {
-            'Content-Range':       `bytes ${start}-${end}/${total}`,
-            'Accept-Ranges':       'bytes',
-            'Content-Length':      chunkSize,
-            'Content-Type':        'video/x-matroska',
-            'Content-Disposition': `attachment; filename="${entry.filename}"`
-        });
-        fs.createReadStream(entry.file, { start, end }).pipe(res);
-    } else {
-        res.writeHead(200, {
-            'Content-Length':      total,
-            'Content-Type':        'video/x-matroska',
-            'Accept-Ranges':       'bytes',
-            'Content-Disposition': `attachment; filename="${entry.filename}"`,
-            'X-Movie-Quality':     entry.quality
-        });
-        fs.createReadStream(entry.file).pipe(res);
-    }
-    logInfo('LOCAL_DOWNLOAD', `Serving "${entry.filename}" (${(total / 1e9).toFixed(2)} GB)`, { title });
 });
 
 // =============================================================================
