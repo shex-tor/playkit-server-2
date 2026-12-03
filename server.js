@@ -64,10 +64,6 @@ const YT_KEY   = 'AIzaSyB3YRLnHIsJyzcktFLBROO-UkfW5wKwD-Q';
 const TMDB_BASE = 'https://api.themoviedb.org/3';
 const YT_BASE   = 'https://www.googleapis.com/youtube/v3';
 
-// ThePornDB — Adults Only category (key stays server-side, never sent to browser)
-const ADULT_KEY = process.env.ADULT_API_KEY || 'biLM0HQcWMPECK5j1g2boMW5XafwDeCMioQY0Dpx61badec2';
-const PDB_BASE  = 'https://api.theporndb.net';
-
 const USER_AGENTS = [
     'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
     'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15',
@@ -1123,83 +1119,6 @@ app.get('/api/tmdb/*', async (req, res) => {
         res.json(response.data);
     } catch (error) {
         logError('TMDB_PROXY', error);
-        res.status(error.response?.status || 500).json({ error: error.message });
-    }
-});
-
-// =============================================================================
-// THEPORNDB PROXY  — Adults Only category
-// Sits behind /api/pdb/* so the Bearer token never touches the browser.
-// Normalises PDB's response shape into the same TMDB-style envelope the
-// frontend already understands: { results:[], total_pages, total_results }
-// Each item is mapped to: { id, title, overview, poster_path, release_date,
-//   vote_average, _isPDB:true } so existing card/modal rendering just works.
-// =============================================================================
-app.get('/api/pdb/*', async (req, res) => {
-    try {
-        const pdbPath = req.params[0];           // e.g. "scenes" or "movies"
-        const { page = 1, ...rest } = req.query; // pull page out, pass the rest
-
-        // Build query string — PDB uses ?page= for pagination
-        const qs  = new URLSearchParams({ ...rest, page }).toString();
-        const url = `${PDB_BASE}/${pdbPath}?${qs}`;
-
-        const response = await axios.get(url, {
-            timeout: 15000,
-            headers: {
-                'Authorization': `Bearer ${ADULT_KEY}`,
-                'Accept': 'application/json',
-                'Content-Type': 'application/json'
-            }
-        });
-
-        const raw  = response.data;
-
-        // PDB wraps results in { data:[], meta:{ pagination:{} } }
-        const items      = Array.isArray(raw.data) ? raw.data : [];
-        const pagination = raw.meta?.pagination || {};
-        const totalPages = pagination.total_pages || Math.ceil((pagination.total || items.length) / (pagination.per_page || 25)) || 1;
-
-        // Normalise each item into the shape the frontend card renderer expects
-        const results = items.map(item => {
-            // Grab the best available poster image
-            const poster = item.poster
-                || item.posters?.[0]?.url
-                || item.image
-                || item.background_image
-                || null;
-
-            // Strip the TMDB-style leading slash if the URL is already absolute
-            const poster_path = poster
-                ? (poster.startsWith('http') ? poster : null)
-                : null;
-
-            return {
-                id:           item.id || item._id || Math.random(),
-                title:        item.title || item.name || 'Untitled',
-                overview:     item.description || item.synopsis || '',
-                // If poster is a full URL we store it in _pdbPoster and leave
-                // poster_path null so the card renderer falls through to our
-                // custom handling below
-                poster_path:  null,
-                _pdbPoster:   poster_path,
-                release_date: item.date || item.release_date || '',
-                vote_average: item.rating ? parseFloat(item.rating) : null,
-                _isPDB:       true,
-                _pdbSlug:     item.slug || null,
-                _pdbType:     pdbPath   // "scenes" | "movies"
-            };
-        });
-
-        res.json({
-            results,
-            total_pages:   totalPages,
-            total_results: pagination.total || results.length,
-            page:          parseInt(page, 10)
-        });
-
-    } catch (error) {
-        logError('PDB_PROXY', error);
         res.status(error.response?.status || 500).json({ error: error.message });
     }
 });
