@@ -16,6 +16,8 @@ const rateLimit = require('express-rate-limit');
 const compression = require('compression');
 const os = require('os');
 const { URL } = require('url');
+const http = require('http');
+const { Server: SocketServer } = require('socket.io');
 
 // ytdl-core handles YouTube video extraction — `npm install ytdl-core`
 let ytdl;
@@ -47,6 +49,13 @@ app.use(compression());
 app.use(express.json({ limit: '10mb' }));
 app.use(express.static('public'));
 
+// Rate limiting
+const limiter = rateLimit({
+    windowMs: 15 * 60 * 1000, // 15 minutes
+    max: 100,
+    message: { error: 'Too many requests, please try again later.' }
+});
+app.use('/api/', limiter);
 
 // =============================================================================
 // CONFIGURATION — API keys live here only, never in the frontend
@@ -1485,9 +1494,320 @@ process.on('SIGTERM', async () => {
 });
 
 // =============================================================================
+// WATCH PARTY — ephemeral rooms over Socket.IO (namespace: /watchparty)
+// In-memory only: no database, no chat history. A room vanishes when its last
+// member leaves (or after 12h). Needs:  npm install socket.io
+// =============================================================================
+const attachWatchParty = (() => {
+    const NAMESPACE      = '/watchparty';
+    const MAX_MEMBERS    = 12;                    // per room
+    const MAX_ROOMS      = 500;                   // whole server
+    const ROOM_TTL_MS    = 12 * 60 * 60 * 1000;   // hard cap on a room's lifetime
+    const AWAY_GRACE_MS  = 25 * 1000;             // survive refreshes / network blips
+    const SWEEP_MS       = 5 * 60 * 1000;
+    const MAX_CHAT_LEN   = 500;
+    const MAX_NAME_LEN   = 24;
+    const COLORS = ['#ffd700', '#ff6b6b', '#4ecdc4', '#a29bfe', '#fd9644', '#26de81',
+                    '#45aaf2', '#fc5c9c', '#2bcbba', '#eb3b5a', '#f7b731', '#778beb'];
+    const REACTIONS = new Set(['🔥', '😂', '😮', '❤️', '👏', '😭', '🍿']);
+
+    // ── helpers ──────────────────────────────────────────────────────────────────
+    const rand = n => crypto.randomBytes(n).toString('hex');
+    const clean = (v, max) =>
+        String(v == null ? '' : v).replace(/[\u0000-\u001f\u007f\u200b-\u200f\u202a-\u202e]/g, '').trim().slice(0, max);
+
+    // Google-Meet style code: xxx-xxxx-xxx (10 random letters, 26^10 ≈ 1.4e14)
+    function formatCode(letters) {
+        return `${letters.slice(0, 3)}-${letters.slice(3, 7)}-${letters.slice(7, 10)}`;
+    }
+    function normCode(raw) {
+        const letters = String(raw || '').toLowerCase().replace(/[^a-z]/g, '');
+        return letters.length === 10 ? formatCode(letters) : null;
+    }
+
+    function cleanMedia(m) {
+        if (!m || typeof m !== 'object') return null;
+        const id = Number(m.id);
+        if (!Number.isInteger(id) || id <= 0 || id > 1e9) return null;
+        const type = m.type === 'tv' ? 'tv' : m.type === 'movie' ? 'movie' : null;
+        if (!type) return null;
+        const intIn = (v, d) => { v = Number(v); return Number.isInteger(v) && v >= 1 && v <= 9999 ? v : d; };
+        const vote = Number(m.vote);
+        return {
+            id, type,
+            title:  clean(m.title, 120) || 'Untitled',
+            year:   /^\d{4}$/.test(String(m.year)) ? String(m.year) : '',
+            poster: typeof m.poster === 'string' && /^\/[A-Za-z0-9_.-]{5,80}$/.test(m.poster) ? m.poster : '',
+            vote:   Number.isFinite(vote) && vote > 0 && vote <= 10 ? Math.round(vote * 10) / 10 : 0,
+            season:  type === 'tv' ? intIn(m.season, 1)  : null,
+            episode: type === 'tv' ? intIn(m.episode, 1) : null,
+        };
+    }
+
+    // Tiny sliding-window limiter (per key)
+    function makeLimiter() {
+        const hits = new Map();
+        const hit = (key, limit, windowMs) => {
+            const now = Date.now();
+            const arr = (hits.get(key) || []).filter(t => now - t < windowMs);
+            if (arr.length >= limit) { hits.set(key, arr); return false; }
+            arr.push(now); hits.set(key, arr); return true;
+        };
+        const sweep = () => { const now = Date.now(); for (const [k, a] of hits) if (!a.length || now - a[a.length - 1] > 120000) hits.delete(k); };
+        return { hit, sweep };
+    }
+
+    // ── main ─────────────────────────────────────────────────────────────────────
+    return function attachWatchParty(io) {
+        const ns = io.of(NAMESPACE);
+        const rooms = new Map();           // code -> room
+        const limiter = makeLimiter();
+
+        const room_public = room => ({
+            media: room.media,
+            hostPid: room.hostPid,
+            members: [...room.members.values()].map(m => ({ pid: m.pid, name: m.name, color: m.color, away: !m.socketId })),
+        });
+        const broadcastRoster = room =>
+            ns.to(room.code).emit('party:members', { hostPid: room.hostPid, members: room_public(room).members });
+        const system = (room, kind, name, exceptSocket) =>
+            (exceptSocket ? exceptSocket.to(room.code) : ns.to(room.code)).emit('party:system', { kind, name });
+
+        function genCode() {
+            for (let tries = 0; tries < 25; tries++) {
+                let s = '';
+                for (let i = 0; i < 10; i++) s += String.fromCharCode(97 + crypto.randomInt(26));
+                const code = formatCode(s);
+                if (!rooms.has(code)) return code;
+            }
+            return null;
+        }
+
+        function pickColor(room) {
+            const used = new Set([...room.members.values()].map(m => m.color));
+            return COLORS.find(c => !used.has(c)) || COLORS[room.members.size % COLORS.length];
+        }
+
+        function removeMember(room, pid) {
+            const m = room.members.get(pid);
+            if (!m) return;
+            clearTimeout(m.awayTimer);
+            room.members.delete(pid);
+            if (m.socketId) {
+                const sock = ns.sockets.get(m.socketId);
+                if (sock) { sock.leave(room.code); sock.data.code = null; sock.data.pid = null; }
+            }
+            if (room.members.size === 0) { rooms.delete(room.code); return; }
+            system(room, 'leave', m.name);
+            if (room.hostPid === pid) {
+                // migrate to the longest-present member who is actually connected
+                const all = [...room.members.values()].sort((a, b) => a.joinedAt - b.joinedAt);
+                const next = all.find(x => x.socketId) || all[0];
+                room.hostPid = next.pid;
+                system(room, 'host', next.name);
+            }
+            broadcastRoster(room);
+        }
+
+        function closeRoom(room) {
+            for (const m of room.members.values()) clearTimeout(m.awayTimer);
+            ns.to(room.code).emit('party:closed', {});
+            ns.in(room.code).socketsLeave(room.code);
+            rooms.delete(room.code);
+        }
+
+        function getCtx(socket) {
+            const room = rooms.get(socket.data.code);
+            const me = room && room.members.get(socket.data.pid);
+            return room && me ? { room, me } : null;
+        }
+
+        const clientIp = socket =>
+            String(socket.handshake.headers['x-forwarded-for'] || socket.handshake.address || '').split(',')[0].trim();
+
+        ns.on('connection', socket => {
+            socket.data.code = null;
+            socket.data.pid = null;
+            const ip = clientIp(socket);
+
+            // wrap every handler: ack safety + flood control
+            const on = (event, fn) => socket.on(event, (payload, cb) => {
+                const ack = typeof cb === 'function' ? cb : () => {};
+                if (!limiter.hit('s:' + socket.id, 40, 10000)) return ack({ ok: false, error: 'rate' });
+                try { fn(payload && typeof payload === 'object' ? payload : {}, ack); }
+                catch (e) { console.error('[watchparty]', event, e); ack({ ok: false, error: 'server' }); }
+            });
+
+            function joinRoom(room, member) {
+                // rebinding an existing member (refresh / reconnect) or a fresh one
+                if (member.socketId && member.socketId !== socket.id) {
+                    const old = ns.sockets.get(member.socketId);
+                    if (old) { old.leave(room.code); old.data.code = null; old.data.pid = null; }
+                }
+                clearTimeout(member.awayTimer);
+                member.socketId = socket.id;
+                socket.data.code = room.code;
+                socket.data.pid = member.pid;
+                socket.join(room.code);
+            }
+
+            on('party:create', (d, ack) => {
+                if (!limiter.hit('create:' + ip, 8, 60 * 60 * 1000)) return ack({ ok: false, error: 'rate' });
+                const name = clean(d.name, MAX_NAME_LEN);
+                const media = cleanMedia(d.media);
+                if (!name) return ack({ ok: false, error: 'bad_name' });
+                if (!media) return ack({ ok: false, error: 'bad_media' });
+                if (rooms.size >= MAX_ROOMS) return ack({ ok: false, error: 'busy' });
+
+                const ctx = getCtx(socket);
+                if (ctx) removeMember(ctx.room, ctx.me.pid);
+
+                const code = genCode();
+                if (!code) return ack({ ok: false, error: 'busy' });
+
+                const room = { code, media, hostPid: null, members: new Map(), createdAt: Date.now() };
+                const me = { pid: rand(4), token: rand(16), name, color: COLORS[0], joinedAt: Date.now(), socketId: null, awayTimer: null };
+                room.hostPid = me.pid;
+                room.members.set(me.pid, me);
+                rooms.set(code, room);
+                joinRoom(room, me);
+                ack({ ok: true, code, you: { pid: me.pid, token: me.token, name: me.name, color: me.color }, room: room_public(room) });
+            });
+
+            on('party:peek', (d, ack) => {
+                if (!limiter.hit('peek:' + ip, 30, 10 * 60 * 1000)) return ack({ ok: false, error: 'rate' });
+                const code = normCode(d.code);
+                const room = code && rooms.get(code);
+                if (!room) return ack({ ok: true, exists: false });
+                const host = room.members.get(room.hostPid);
+                ack({ ok: true, exists: true, media: room.media, count: room.members.size,
+                      full: room.members.size >= MAX_MEMBERS, hostName: host ? host.name : '' });
+            });
+
+            on('party:join', (d, ack) => {
+                if (!limiter.hit('join:' + ip, 40, 10 * 60 * 1000)) return ack({ ok: false, error: 'rate' });
+                const code = normCode(d.code);
+                const room = code && rooms.get(code);
+                if (!room) return ack({ ok: false, error: 'not_found' });
+
+                // rejoin with a secret token (refresh / reconnect keeps identity & host role)
+                const token = typeof d.token === 'string' ? d.token : '';
+                let me = token && [...room.members.values()].find(m => m.token === token);
+                let isNew = false;
+
+                if (!me) {
+                    const name = clean(d.name, MAX_NAME_LEN);
+                    if (!name) return ack({ ok: false, error: 'bad_name' });
+                    if (room.members.size >= MAX_MEMBERS) return ack({ ok: false, error: 'full' });
+                    const prev = getCtx(socket);
+                    if (prev) removeMember(prev.room, prev.me.pid);
+                    me = { pid: rand(4), token: rand(16), name, color: pickColor(room), joinedAt: Date.now(), socketId: null, awayTimer: null };
+                    room.members.set(me.pid, me);
+                    isNew = true;
+                }
+                joinRoom(room, me);
+                if (isNew) system(room, 'join', me.name, socket);
+                broadcastRoster(room);
+                ack({ ok: true, code, you: { pid: me.pid, token: me.token, name: me.name, color: me.color }, room: room_public(room) });
+            });
+
+            on('party:leave', (d, ack) => {
+                const ctx = getCtx(socket);
+                if (ctx) removeMember(ctx.room, ctx.me.pid);
+                ack({ ok: true });
+            });
+
+            // ── host-only controls ──────────────────────────────────────────────
+            on('party:media', (d, ack) => {
+                const ctx = getCtx(socket);
+                if (!ctx || ctx.room.hostPid !== ctx.me.pid) return ack({ ok: false, error: 'not_host' });
+                const media = cleanMedia(d.media);
+                if (!media) return ack({ ok: false, error: 'bad_media' });
+                ctx.room.media = media;
+                socket.to(ctx.room.code).emit('party:media', { media, byName: ctx.me.name });
+                ack({ ok: true });
+            });
+
+            on('party:cue', (d, ack) => {
+                const ctx = getCtx(socket);
+                if (!ctx || ctx.room.hostPid !== ctx.me.pid) return ack({ ok: false, error: 'not_host' });
+                if (d.kind !== 'play' && d.kind !== 'pause') return ack({ ok: false, error: 'bad_cue' });
+                if (!limiter.hit('cue:' + socket.id, 1, 1500)) return ack({ ok: false, error: 'rate' });
+                ns.to(ctx.room.code).emit('party:cue', {
+                    kind: d.kind, delayMs: d.kind === 'play' ? 3000 : 0, byName: ctx.me.name, id: rand(4),
+                });
+                ack({ ok: true });
+            });
+
+            on('party:host', (d, ack) => {
+                const ctx = getCtx(socket);
+                if (!ctx || ctx.room.hostPid !== ctx.me.pid) return ack({ ok: false, error: 'not_host' });
+                const target = ctx.room.members.get(String(d.pid || ''));
+                if (!target || target.pid === ctx.me.pid) return ack({ ok: false, error: 'bad_target' });
+                ctx.room.hostPid = target.pid;
+                system(ctx.room, 'host', target.name);
+                broadcastRoster(ctx.room);
+                ack({ ok: true });
+            });
+
+            // ── ephemeral messaging (relayed, never stored) ─────────────────────
+            on('party:chat', (d, ack) => {
+                const ctx = getCtx(socket);
+                if (!ctx) return ack({ ok: false, error: 'not_in_room' });
+                if (!limiter.hit('chat:' + socket.id, 6, 5000)) return ack({ ok: false, error: 'rate' });
+                const text = clean(d.text, MAX_CHAT_LEN);
+                if (!text) return ack({ ok: false, error: 'empty' });
+                ns.to(ctx.room.code).emit('party:chat', {
+                    id: rand(6), pid: ctx.me.pid, name: ctx.me.name, color: ctx.me.color, text, ts: Date.now(),
+                });
+                ack({ ok: true });
+            });
+
+            on('party:react', (d, ack) => {
+                const ctx = getCtx(socket);
+                if (!ctx || !REACTIONS.has(d.emoji)) return ack({ ok: false });
+                if (!limiter.hit('react:' + socket.id, 8, 3000)) return ack({ ok: false, error: 'rate' });
+                socket.to(ctx.room.code).emit('party:react', { emoji: d.emoji, name: ctx.me.name });
+                ack({ ok: true });
+            });
+
+            socket.on('disconnect', () => {
+                const ctx = getCtx(socket);
+                if (!ctx || ctx.me.socketId !== socket.id) return;
+                ctx.me.socketId = null;                     // mark away, keep the seat briefly
+                broadcastRoster(ctx.room);
+                const { room, me } = ctx;
+                me.awayTimer = setTimeout(() => {
+                    const r = rooms.get(room.code);
+                    if (r && r.members.get(me.pid) === me && !me.socketId) removeMember(r, me.pid);
+                }, AWAY_GRACE_MS);
+            });
+        });
+
+        // Hard lifetime cap + limiter housekeeping
+        const sweeper = setInterval(() => {
+            const now = Date.now();
+            for (const room of rooms.values()) if (now - room.createdAt > ROOM_TTL_MS) closeRoom(room);
+            limiter.sweep();
+        }, SWEEP_MS);
+        if (sweeper.unref) sweeper.unref();
+
+        return { rooms, namespace: ns, stop: () => { clearInterval(sweeper); for (const r of [...rooms.values()]) closeRoom(r); } };
+    };
+})();
+
+const server = http.createServer(app);
+const io = new SocketServer(server, {
+    cors: { origin: '*', methods: ['GET', 'POST'] },
+    pingInterval: 20000,
+    pingTimeout: 25000
+});
+attachWatchParty(io);
+
+// =============================================================================
 // START SERVER
 // =============================================================================
-app.listen(PORT, HOST, () => {
+server.listen(PORT, HOST, () => {
     console.log(`
 ╔════════════════════════════════════════════════════════════╗
 ║              STREAMNET Download Server v3.0                ║
