@@ -15,6 +15,7 @@
     "node-cache": "^5.1.2",
     "express-rate-limit": "^7.1.5",
     "compression": "^1.7.4",
+    "socket.io": "^4.7.5",
     "ytdl-core": "^4.11.5"
   },
   "devDependencies": {
