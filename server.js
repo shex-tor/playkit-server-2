@@ -1492,8 +1492,10 @@ process.on('SIGTERM', async () => {
 // =============================================================================
 const attachWatchParty = (() => {
     const NAMESPACE      = '/watchparty';
-    const MAX_MEMBERS    = 12;                    // per room
-    const MAX_ROOMS      = 500;                   // whole server
+    // Capacity belongs to the server, not to a room: everyone in every room counts toward one pool.
+    // Set WATCHPARTY_CAPACITY to what your host can handle (default: 500 people at once).
+    const CAPACITY       = Math.max(1, parseInt(process.env.WATCHPARTY_CAPACITY, 10) || 500);
+    const MAX_ROOM_NAME  = 40;
     const ROOM_TTL_MS    = 12 * 60 * 60 * 1000;   // hard cap on a room's lifetime
     const AWAY_GRACE_MS  = 25 * 1000;             // survive refreshes / network blips
     const SWEEP_MS       = 5 * 60 * 1000;
@@ -1555,7 +1557,11 @@ const attachWatchParty = (() => {
         const rooms = new Map();           // code -> room
         const limiter = makeLimiter();
 
+        const headcount  = () => { let n = 0; for (const r of rooms.values()) n += r.members.size; return n; };
+        const atCapacity = () => headcount() >= CAPACITY;
+
         const room_public = room => ({
+            roomName: room.roomName,
             media: room.media,
             hostPid: room.hostPid,
             members: [...room.members.values()].map(m => ({ pid: m.pid, name: m.name, color: m.color, away: !m.socketId })),
@@ -1647,9 +1653,11 @@ const attachWatchParty = (() => {
                 if (!limiter.hit('create:' + ip, 8, 60 * 60 * 1000)) return ack({ ok: false, error: 'rate' });
                 const name = clean(d.name, MAX_NAME_LEN);
                 const media = cleanMedia(d.media);
+                const roomName = clean(d.roomName, MAX_ROOM_NAME) || `${name}’s room`;   // older clients send no name
+                const listed = d.listed !== false;                                       // false = link-only room
                 if (!name) return ack({ ok: false, error: 'bad_name' });
                 if (!media) return ack({ ok: false, error: 'bad_media' });
-                if (rooms.size >= MAX_ROOMS) return ack({ ok: false, error: 'busy' });
+                if (atCapacity()) return ack({ ok: false, error: 'busy' });
 
                 const ctx = getCtx(socket);
                 if (ctx) removeMember(ctx.room, ctx.me.pid);
@@ -1657,7 +1665,7 @@ const attachWatchParty = (() => {
                 const code = genCode();
                 if (!code) return ack({ ok: false, error: 'busy' });
 
-                const room = { code, media, hostPid: null, members: new Map(), createdAt: Date.now() };
+                const room = { code, roomName, listed, media, hostPid: null, members: new Map(), createdAt: Date.now() };
                 const me = { pid: rand(4), token: rand(16), name, color: COLORS[0], joinedAt: Date.now(), socketId: null, awayTimer: null };
                 room.hostPid = me.pid;
                 room.members.set(me.pid, me);
@@ -1673,7 +1681,7 @@ const attachWatchParty = (() => {
                 if (!room) return ack({ ok: true, exists: false });
                 const host = room.members.get(room.hostPid);
                 ack({ ok: true, exists: true, media: room.media, count: room.members.size,
-                      full: room.members.size >= MAX_MEMBERS, hostName: host ? host.name : '' });
+                      full: atCapacity(), hostName: host ? host.name : '', roomName: room.roomName });
             });
 
             on('party:join', (d, ack) => {
@@ -1690,7 +1698,7 @@ const attachWatchParty = (() => {
                 if (!me) {
                     const name = clean(d.name, MAX_NAME_LEN);
                     if (!name) return ack({ ok: false, error: 'bad_name' });
-                    if (room.members.size >= MAX_MEMBERS) return ack({ ok: false, error: 'full' });
+                    if (atCapacity()) return ack({ ok: false, error: 'full' });
                     const prev = getCtx(socket);
                     if (prev) removeMember(prev.room, prev.me.pid);
                     me = { pid: rand(4), token: rand(16), name, color: pickColor(room), joinedAt: Date.now(), socketId: null, awayTimer: null };
@@ -1701,6 +1709,32 @@ const attachWatchParty = (() => {
                 if (isNew) system(room, 'join', me.name, socket);
                 broadcastRoster(room);
                 ack({ ok: true, code, you: { pid: me.pid, token: me.token, name: me.name, color: me.color }, room: room_public(room) });
+            });
+
+            // ── Room radar: live, listed rooms ──────────────────────────────────
+            on('party:list', (d, ack) => {
+                if (!limiter.hit('list:' + socket.id, 6, 10000)) return ack({ ok: false, error: 'rate' });
+                const out = [];
+                for (const room of rooms.values()) {
+                    if (!room.listed) continue;
+                    const members = [...room.members.values()];
+                    if (!members.some(m => m.socketId)) continue;          // everyone is away, not really live
+                    const host = room.members.get(room.hostPid);
+                    out.push({
+                        code: room.code,
+                        roomName: room.roomName,
+                        hostName: host ? host.name : '',
+                        count: members.length,
+                        createdAt: room.createdAt,
+                        media: room.media,
+                    });
+                }
+                out.sort((a, b) => b.count - a.count || b.createdAt - a.createdAt);
+                const online = headcount();
+                ack({
+                    ok: true, online, capacity: CAPACITY, full: online >= CAPACITY,
+                    rooms: out.slice(0, 50).map(({ createdAt, ...r }) => r),
+                });
             });
 
             on('party:leave', (d, ack) => {
