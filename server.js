@@ -1117,6 +1117,21 @@ app.get('/api/tmdb/*', async (req, res) => {
     }
 });
 
+// Clare.ai: the StreamNet assistant (clare-*.js sit next to this file).
+// It reads movie data through the same TMDB access as the proxy above, so no key leaves the server.
+// Wrapped in try/catch: if the files are missing, the rest of the server runs exactly as before.
+try {
+    require('./clare-index').mount(app, {
+        tmdb: async (tmdbPath, params = {}) => {
+            const response = await axios.get(`${TMDB_BASE}/${tmdbPath}`, { params: { ...params, api_key: TMDB_KEY }, timeout: 10000 });
+            return response.data;
+        },
+        log: (...args) => console.log('[CLARE]', ...args),
+    });
+} catch (error) {
+    console.warn('⚠️  Clare.ai not loaded:', error.message);
+}
+
 // YouTube Proxy
 app.get('/api/youtube/*', async (req, res) => {
     try {
