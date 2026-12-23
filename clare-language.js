@@ -44,6 +44,102 @@ const firstSentence = (text, max = 150) => {
     return clip(m ? m[0] : t, max);
 };
 
+
+// ── turning messy human text into something matchable ───────────────────────
+// Used by the knowledge search so "cant", "downlaod", "my list", "s cinema" and
+// "abeg how i go download" all land on the same words the docs use.
+const SLANG = {
+    pls: 'please', plz: 'please', plss: 'please', abeg: 'please', u: 'you', ur: 'your', r: 'are', y: 'why',
+    wanna: 'want to', gonna: 'going to', gotta: 'have to', lemme: 'let me', gimme: 'give me', dunno: 'do not know',
+    wetin: 'what', dey: 'is', na: 'is', ya: 'you', yh: 'yes', yep: 'yes', nope: 'no', thx: 'thanks',
+    bro: '', bruh: '', dude: '', man: '', fam: '', sis: '', guys: '', pls: 'please', lol: '', lmao: '',
+    cant: 'cannot', cannot: 'cannot', wont: 'will not', dont: 'do not', doesnt: 'does not', isnt: 'is not',
+    didnt: 'did not', wasnt: 'was not', couldnt: 'could not', shouldnt: 'should not', arent: 'are not',
+    im: 'i am', ive: 'i have', whats: 'what is', hows: 'how is', wheres: 'where is', thats: 'that is', theres: 'there is',
+    downlaod: 'download', donwload: 'download', dowload: 'download', downlod: 'download', dwnload: 'download', downoad: 'download', dwonload: 'download',
+    wacthlist: 'watchlist', watchlst: 'watchlist', whatchlist: 'watchlist', watchist: 'watchlist', watchlisr: 'watchlist',
+    trailor: 'trailer', traler: 'trailer', trialer: 'trailer', subtitel: 'subtitle', subtitels: 'subtitles', subtitls: 'subtitles',
+    instal: 'install', intall: 'install', isntall: 'install', bufering: 'buffering', bufferring: 'buffering', buffring: 'buffering',
+    recomend: 'recommend', reccomend: 'recommend', recommand: 'recommend', moive: 'movie', movei: 'movie', mvoie: 'movie', mobie: 'movie',
+    flim: 'film', seires: 'series', serie: 'series', cinima: 'cinema', cinemma: 'cinema', sinema: 'cinema', raadar: 'radar', radr: 'radar',
+    freez: 'freeze', frezing: 'freezing', lagging: 'lagging', plays: 'plays', netflix: 'netflix',
+};
+
+const CANON_RULES = [
+    // the feature names
+    [/\bs[\s-]*c?i?nema\b|\bs[\s-]*cinema\b|\bscinema\b|\bs cin\w+\b/g, 'scinema'],
+    [/\bwatch[\s-]*part(y|ies)\b|\bwatch(ing)? together\b|\bmovie rooms?\b|\bcinema rooms?\b|\bwatch with (my |some |a )?(friends?|people|others)\b/g, 'scinema together'],
+    [/\broom radar\b|\bradar\b|\b(find|see|discover|browse|look for|search for) (my |your |a |the |other |public |open |live |available |people'?s? )*(rooms?|watch ?part(y|ies))\b|\b(people|others?|strangers?) (find|see|discover|join) (my |your |a |the )?(rooms?)\b/g, 'radar room'],
+    [/\b(see|view|open|check|access|where (is|are)|where can i (find|see)|show me) (the |my )?(list of )?(movies? )?(i |that i )?(saved|watchlist|bookmarks?|favou?rites?|list)\b/g, 'watchlist locate'],
+    [/\b(bookmark(ing)?|save for later|watch later|add to (my )?(list|favou?rites?)|(add|put|save|mark) (it |this |a |the |that )?(movie |series |show )?(to |in |on )?(my )?(list|watchlist))\b/g, 'watchlist add'],
+    [/\bwish ?lists?\b|\bsaved (list|movies?|films?|titles?)\b|\bmy list\b|\bfavou?rites?\b|\bbookmarks?(ed)?\b|\bwatch later\b|\bsave for later\b/g, 'watchlist'],
+    [/\bhome ?screen\b|\badd to home\b|\bshortcut\b/g, 'homescreen install'],
+    [/\bfilms?\b|\bflicks?\b|\bmovies?\b|\btitles?\b/g, 'movie'],
+    [/\btv shows?\b|\btv series\b|\bseasons?\b|\bepisodes?\b/g, 'series episode'],
+    [/\b(iphone|ipad|ios|android|smartphone|cellphone|mobile)\b/g, 'phone'],
+    [/\b(laptop|pc|computer|desktop|macbook|windows|chromebook)\b/g, 'computer'],
+    // who is "someone"
+    [/\b(girlfriend|boyfriend|wife|husband|partner|cousin|brother|sister|mates?|buddy|buddies|squad|crew|family|someone|guests?|colleague|roommate)\b/g, 'friend'],
+    [/\b(strangers?|random people|unknown people|anyone (else|can)|public)\b/g, 'stranger'],
+    [/\bhow (i|we|una|you) go\b/g, 'how do i'],
+    [/\b(far away|long distance|(different|another|other) (city|country|place|town|state|continent)|apart|abroad|overseas|remotely|not (near|with) me|miles away)\b/g, 'together remote'],
+    [/\bwatch(ing)? (it |this |a movie |movies )?(together )?with (a |my |some )?friend\b|\bwatch with me\b|\bwatch together\b/g, 'scinema together'],
+    [/\bwho (has|holds|got|is holding) the (remote|controls?)\b|\bwho is in control\b/g, 'host control'],
+    [/\b(vanish(ed|es)?|disappear(ed|s)?|gone|lost|erased|wiped|deleted)\b/g, 'disappear problem'],
+    [/\b(make|create|start|host|set up|open|begin|build|launch) (a |my |an |the )?(new )?(private |public )?(room|scinema|watch ?part(y|ies))\b/g, 'start create room scinema'],
+    [/\b(join|enter|get into|go into|come into|accept)\b (a |my |the |an )?(friend'?s? |their )?(room|scinema|invite|link|code)\b|\b(got|have|received|sent me) (a |an |the )?(link|code|invite)\b/g, 'join room link'],
+    [/\b(switch|change|swap|pick|choose|play) (the |another |a different |a new )?movie (while )?(in|inside|during) (a |the )?(room|scinema)\b/g, 'host control change movie'],
+    [/\b(plot|synopsis|summary|storyline|description|overview|cast|actors?|who stars|who is in|rating|runtime|how long is|details? (of|about))\b/g, 'details plot cast rating'],
+    // actions
+    [/\b(get out of|exit|quit|log out of|walk out of|go out of|escape)\b/g, 'leave'],
+    [/\b(invite|send (them )?(a |the |my )?link|bring in|add (my )?friends?)\b/g, 'invite'],
+    [/\b(save|keep|store|get|grab|put) (it |this |a |the |that )?(movie )?(on|onto|in|to) (my )?(phone|computer|device|storage|offline)\b/g, 'download offline'],
+    [/\bsave (a |the |this |that )?(movie|series|episode)\b/g, 'download'],
+    [/\boffline\b|\bwithout (internet|data|wifi)\b/g, 'offline download'],
+    [/\b(send|forward|show|give|tell) (a |the |this |that )?movie (to|with) (my )?friend\b/g, 'share movie'],
+    [/\bsend (it|this|that) to\b|\bshare\b/g, 'share'],
+
+    // more ways people describe the same things
+    [/\b(spinning|spins|circle|wheel|hourglass|loading (icon|circle|wheel))\b/g, 'loading play problem'],
+    [/\b(stops?|pauses?|cuts? (off|out)|drops?) (every|again|often|randomly|by itself|on its own|all the time|after)\b|\bevery (few|couple of) seconds\b/g, 'buffering freeze problem'],
+    [/\b(no one else|nobody else|only (me|us|my friends?)|just (for )?(me|us)|invite only|hidden|secret|not public|not listed|unlisted|keep (it )?(secret|hidden|private))\b/g, 'private'],
+    [/\b(which|what|any|all|open|live|available|active|current) (rooms?|watch ?part(y|ies))\b|\bwho (is|are) (watching|online|live)\b/g, 'radar room'],
+    [/\b(max(imum)?|number of (people|viewers|users|friends)|viewers|how big|size of (a |the )?room|capacity)\b/g, 'limit capacity people'],
+    [/\b(talk|speak|message|text|type|say|reply|discuss|communicate) (to|with|in)\b|\bgroup chat\b/g, 'chat message'],
+    [/\b(list of )?(the )?(movies?|series|titles?) (that )?(i|we) (have )?(saved|added|bookmarked|liked|marked)\b|\b(i|we) (saved|bookmarked|added)\b/g, 'watchlist'],
+    [/\b(switch|change|changed|changing|new|another|replace|lost|broke|reset) (my )?(phone|device|browser|computer|laptop)\b/g, 'clear browser data'],
+    [/\btop of the (home ?)?page\b|\bkeeps? changing\b|\bslideshow\b|\bslides?\b|\bcarousel\b|\bbig (picture|image)\b/g, 'banner hero top'],
+    [/\b(looks?|appears?|seems?|is|are) (weird|strange|off|wrong|bad|messed( up)?|broken|different|ugly)\b|\b(stacked|overlapping|overlap|misaligned|cut off|squashed|stretched|too big|too small)\b/g, 'layout broken problem'],
+    [/\b(is not there|not there|does not (show|appear|exist)|no results|nothing (came up|found|comes up)|not found|is not here|missing from|cannot be found)\b/g, 'not found missing problem'],
+    [/\b(closed|hid|hidden|minimi[sz]ed|lost|disappeared|gone|missing) (the |my )?(room |chat )?(panel|chat|sidebar)\b|\b(bring|get) (it |the (panel|chat) )?back\b|\b(reopen|re-open|open (it )?again|show (it )?again)\b/g, 'hide panel stay reopen'],
+    [/\b(red|yellow|green|small|little|tiny) (tag|label|badge|text|box)\b|\bon (the )?posters?\b/g, 'badge label poster'],
+    [/\bwho can see (my )?(name|messages?|chat)\b|\bsee my name\b|\bis my name (visible|shown)\b/g, 'privacy data name'],
+    // trouble
+    [/\bblack screen\b|\bblank screen\b|\bwhite screen\b|\bscreen (goes|turns|is|stays) (black|blank|white)\b|\bnothing happens (when|after) (i )?(press|click|tap)\w* play\b/g, 'black screen play problem'],
+    [/\bnothing (shows|appears|displays|loads|comes up on the (home ?)?page)\b|\b(home ?page|page|site|website|app) (is )?(empty|blank|white|bare)\b|\bno (movies|posters|images|pictures) (show|appear|load|display)\w*\b/g, 'empty blank load problem'],
+    [/\bnot loading\b|\b(does not|will not|never|cannot) load\w*\b|\bstuck on loading\b|\bloading forever\b|\bkeeps? loading\b|\bwon't load\b/g, 'loading play problem'],
+    [/\bout of sync\b|\bnot (in )?sync(ed)?\b|\bdesync\w*\b|\bdifferent time\b|\bnot at the same (time|place|point)\b|\bbehind\b|\bahead of\b/g, 'sync problem'],
+    [/\bkeeps? (stopping|freezing|pausing|lagging|crashing|buffering|cutting)\b|\bfreez(e|es|ing)\b|\bfrozen\b|\blagg?(y|ing)\b|\bstutter\w*\b|\bchoppy\b|\bhang(s|ing)?\b/g, 'buffering freeze problem'],
+    [/\b(loading forever|takes? forever|so slow|very slow|too slow|super slow|slow af|taking (so )?long)\b/g, 'slow problem'],
+    [/\b(not working|does not work|will not work|broken|failed|fails|error|crash(es|ed|ing)?|glitch(es|y)?|bug(gy)?|issue|trouble|stuck)\b/g, '$& problem'],
+    [/\b(no sound|no audio|cannot hear|can't hear|muted|silent|without sound)\b/g, 'sound missing problem'],
+    // money, accounts, safety
+    [/\b(do i (have|need) to pay|need to pay|how much|any cost|costs?|price|subscription|premium|paid|pay for|for free|free of charge)\b/g, 'free cost pay'],
+    [/\b(sign ?up|register|log ?in|create (an )?account|make (an )?account|username|password)\b/g, 'account'],
+    [/\b(clear(ed|ing)? (my )?(browser|cache|data|history|cookies)|delete(d)? (my )?(browser|history|data)|different (browser|device))\b/g, 'clear browser data'],
+    // little words people use for the player
+    [/\b(pause|unpause|resume|rewind|skip|fast forward|seek)\b/g, 'control host $&'],
+    [/\bwho (controls|decides|is in charge|runs|owns)\b|\bcan (anyone|everyone|guests?|friends?) (pause|play|change|control|skip)\b/g, 'host control'],
+    [/\b(hide|close|minimi[sz]e|collapse) (the |my )?(panel|chat|room panel)\b/g, 'hide panel stay'],
+];
+
+function canon(text) {
+    let t = normalize(text).replace(/[?!.,;:()"]/g, ' ');
+    t = t.split(' ').map(w => (Object.prototype.hasOwnProperty.call(SLANG, w) ? SLANG[w] : w)).join(' ');
+    for (const [re, to] of CANON_RULES) t = t.replace(re, to);
+    return t.replace(/\s+/g, ' ').trim();
+}
+
 // ── what people mean by genre words ──────────────────────────────────────────
 const GENRE_PATTERNS = [
     ['action',      /\b(action|fight(ing)?|explosi\w+|martial arts?|kung ?fu|shoot-?em-?up)\b/],
@@ -121,15 +217,17 @@ const RX = {
     recommend: /\b(recommend|suggest|what should i watch|what to watch|something to watch|any ideas|got anything|what'?s good)\b/,
     trending:  /\b(trending|hot right now|buzzing|everyone('?s| is) watching|viral|what'?s hot|popular right now)\b/,
     popular:   /\b(popular|most watched|crowd favou?rites?|fan favou?rites?|blockbusters?)\b/,
-    topRated:  /\b(top[- ]?rated|best (rated|ever|of all time)|highest rated|critically acclaimed|award[- ]winning|must[- ]watch|greatest)\b/,
+    topRated:  /\b(top[- ]?rated|best|highest rated|critically acclaimed|award[- ]winning|must[- ]watch|greatest|finest)\b/,
     upcoming:  /\b(upcoming|coming soon|not out yet|next year|future releases?|soon to be released)\b/,
     nowPlaying:/\b(now playing|in cinemas?|in theaters?|in theatres?|just released|new releases?|recently released|out now|new (movies?|films?|shows?|series))\b/,
     tvWord:    /\b(tv|series|tv shows?|shows|episodes?|seasons?|sitcoms?|k-?dramas?|c-?dramas?|binge|miniseries)\b/,
     movieWord: /\b(movies?|films?|flicks?|cinema)\b/,
     similar:   /(?:movies?|films?|shows?|series|something|stuff|anything)?\s*(?:like|similar to|reminds? me of|in the (?:same )?vibe of|same vibe as|if i (?:liked|loved|enjoyed))\s+(.+)/i,
     details:   /(?:tell me (?:more )?about|info(?:rmation)? (?:on|about)|what(?:'s| is) (?!the best|good|trending|popular|new|hot)|who(?:'s| is) in|cast of|plot of|synopsis of|is there a movie called|rating of|how long is|runtime of|review of)\s+(.+)/i,
-    find:      /(?:find|search(?: for)?|look(?:ing)? for|look ?up|show me|where can i watch|i want to watch|let me watch|put on|play|open)\s+(.+)/i,
+    find:      /^(?:(?:hey|hi|please|pls|can you|could you|would you|just|now|ok(?:ay)?)[ ,]+)*(?:find|search(?: for)?|look(?:ing)? for|look ?up|show me|where can i watch|i want to watch|let me watch|put on|play|open)\s+(.+)/i,
     person:    /(?:with|starring|featuring|stars?|actor|actress|directed by|director|films? by|movies? by)\s+([A-Z][\w'.-]+(?:\s+[A-Z][\w'.-]+){0,3})/,
+    problem:   /\b(wrong|nothing (works|is working)|not right|acting up|not (loading|working|playing|opening|showing|responding)|(does|do|did|will|would|is|are|was|were) ?n'?o?t (work|load|play|open|show|start|run|respond)|keeps? (freezing|stopping|crashing|buffering|loading|lagging|pausing)|stuck|freez\w*|crash\w*|black screen|blank screen|no sound|cannot|can'?t|won'?t|never|broken|error|glitch\w*|failed|fails|slow|lag\w*|buffer\w*|out of sync|not in sync|disappear\w*|missing|gone|lost)\b/,
+    question:  /^(how|what|whats|what's|why|where|when|who|which|can|could|do|does|did|is|are|will|would|should|am|may|any(one)? (way|idea)|is there)\b|\?$/,
     helpCue:   /\b(how (do|can|to|does|would)|how'?s|where (is|are|do|can)|can i|can you (help|show)|is there a way|what is|what'?s (a|an|the)|why (is|does|won'?t|can'?t|isn'?t|do)|not working|doesn'?t work|won'?t (play|load|work)|can'?t (play|load|find|watch|join|download|open|see)|stuck|error|problem|issue|broken|failed|fix|trouble|help with|explain|instructions?|steps?|guide|tutorial)\b/,
     platform:  /\b(download|stream(ing)?|watchlist|bookmark|s-?cinema|room radar|radar|watch party|watch together|invite|install|home ?screen|app\b|insights|share|trailer|subtitles?|captions?|quality|buffer(ing)?|lag|slow|account|sign ?(in|up)|log ?in|age|language badge|player|source|room|host|chat|streamnet|clare|site|website|server|capacity|notification|fullscreen|full screen)\b/,
 };
@@ -189,6 +287,22 @@ const R = {
         "Sure, here's what to do:",
         "Happy to help. Here's the short version:",
     ],
+    clarify: [
+        "I want to get this right. Is it one of these?",
+        "I'm not completely sure what you mean. Which of these is closest?",
+        "Let me check I understood. Did you mean one of these?",
+    ],
+    helpBy: {
+        what: ["Good question.", "Happy to explain.", "Here's the short version."],
+        how:  ["Happy to help. Here's how:", "Sure, here's what to do:", "Here's how that works:"],
+        fix:  ["Sorry about that. Here's what usually helps:", "Let's sort that out. Try this:", "That's annoying. This usually fixes it:"],
+        faq:  ["Short answer:", "Good one.", "Here's the answer:"],
+    },
+    whatsWrong: [
+        "Happy to help. What isn't working: the video, a download, an S-Cinema room, or the site itself?",
+        "Sorry about that. Which part is giving you trouble?",
+        "Let's fix it. What exactly is going wrong?",
+    ],
     helpMiss: [
         "I'm not certain about that one. Try the Troubleshooting tips in the About page, or ask me in a different way.",
         "I don't have a clear answer for that. Could you tell me a little more about what you're trying to do?",
@@ -237,6 +351,7 @@ const SUGGESTIONS = {
     start:     ["What's trending?", 'Something funny', 'Movies like Inception', 'How do I download?'],
     afterList: ['More', 'Something newer', 'Show me series', 'Surprise me'],
     afterTv:   ['More', 'Something funny', 'Show me movies', 'Surprise me'],
+    whatsWrongChips: ["The video won't play", 'Download not working', "Can't join an S-Cinema room", 'The site is slow'],
     afterHelp: ["What's trending?", 'How do I use S-Cinema?', 'Surprise me'],
     afterInfo: ['Movies like this', "What's trending?", 'Surprise me'],
     empty:     ["What's trending?", 'Top rated movies', 'Surprise me'],
@@ -244,5 +359,5 @@ const SUGGESTIONS = {
 
 module.exports = {
     pick, normalize, fill, humanList, timeOfDay, clip, firstSentence,
-    GENRE_PATTERNS, GENRE_LABEL, MOODS, REGIONS, RX, R, say, greeting, SUGGESTIONS,
+    GENRE_PATTERNS, GENRE_LABEL, MOODS, REGIONS, RX, R, say, greeting, SUGGESTIONS, canon,
 };
