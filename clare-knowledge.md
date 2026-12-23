@@ -278,6 +278,55 @@ Try pausing and playing again, or refresh and reopen the title. In S-Cinema, the
 Also asked: clare is not answering|you are not responding|why can you not answer|you cannot reach the server|the assistant is not working|clare is not working|why is the chat not replying|the ai is not responding
 The server may be waking up. Wait a few seconds and try again. If it keeps failing, check your connection.
 
+## About Auraen
+
+### What is Auraen?
+Also asked: who is auraen|tell me about auraen|what is the company behind streamnet|which company owns streamnet|who owns streamnet|what organisation is streamnet part of|about the company|about the organisation|who is behind this site|who is behind streamnet|who runs streamnet|who developed streamnet|what is auraen about
+Auraen is the organisation behind StreamNet. It is made up of three departments: Auraen Platforms, Auraen Studios and Auraen Deepworks. StreamNet belongs to Auraen Platforms.
+
+### Who founded Auraen?
+Also asked: who is the founder|who started auraen|who started streamnet|who are the founders|who are the people behind auraen|who is the team behind streamnet|who is the leadership|who leads auraen|who are the owners|tell me about the team|who is on the team|who created auraen
+Auraen was founded by **Sheppa E. Mngumi**, with **Raymond K. Remmy** as Co-Founder and CEO and **Damian Pius** as Co-Founder.
+
+### Who created StreamNet?
+Also asked: who made streamnet|who built streamnet|who is the creator of streamnet|who invented streamnet|who designed this site|who made this website|who made this app|who is the developer of streamnet|who coded streamnet|who is the owner of streamnet|who is behind the site
+StreamNet was created by **Sheppa E. Mngumi**, the founder of Auraen. It is part of Auraen Platforms.
+
+### Who is the CEO of Auraen?
+Also asked: who is the ceo|who is the chief executive|who is the boss|who is the head of auraen|who runs the company|who is in charge of auraen|who is the ceo of streamnet|who is the co-founder and ceo|who is the leader of the company
+The Co-Founder and CEO of Auraen is **Raymond K. Remmy**.
+
+### Who are the co-founders of Auraen?
+Also asked: who is the co-founder|who are the cofounders|who co-founded auraen|who is the co founder of streamnet|name the co-founders|who else founded auraen|who is damian pius|who is the other co-founder
+Auraen has two co-founders: **Raymond K. Remmy**, who is also the CEO, and **Damian Pius**.
+
+### Who is Sheppa E. Mngumi?
+Also asked: who is sheppa|who is sheppa mngumi|tell me about sheppa|who is mngumi|tell me about the founder|who is the founder of auraen|who is the founder of streamnet
+Sheppa E. Mngumi is the founder of Auraen and the creator of StreamNet.
+
+### Who is Raymond K. Remmy?
+Also asked: who is raymond remmy|who is raymond|who is remmy|tell me about raymond remmy|who is the ceo|tell me about the ceo
+Raymond K. Remmy is the Co-Founder and CEO of Auraen.
+
+### Who is Damian Pius?
+Also asked: who is damian|who is pius|tell me about damian pius|who is the other co-founder|damian pius role
+Damian Pius is a Co-Founder of Auraen.
+
+### What are Auraen's departments?
+Also asked: what departments does auraen have|what are the divisions of auraen|what are auraen platforms|what is auraen studios|what is auraen deepworks|what is auraen platforms|what does auraen studios do|what does auraen deepworks do|tell me about auraen studios|tell me about auraen deepworks|tell me about auraen platforms|how many departments does auraen have|what are the branches of auraen
+Auraen has three departments:
+1. Auraen Platforms, where StreamNet belongs.
+2. Auraen Studios.
+3. Auraen Deepworks.
+
+### Which department does StreamNet belong to?
+Also asked: where does streamnet belong|which auraen department is streamnet in|is streamnet part of auraen platforms|what team is streamnet under|which division owns streamnet
+StreamNet belongs to Auraen Platforms, one of the three departments of Auraen.
+
+### Who made Clare.ai?
+Also asked: who made you|who created you|who built you|who developed you|who is your creator|who is your developer|who owns you|who trained you|which company made you|who programmed you|who is behind clare|where do you come from
+Clare.ai is the assistant built into StreamNet, which is part of Auraen Platforms. StreamNet was created by Sheppa E. Mngumi, the founder of Auraen.
+
 ## Privacy and safety
 
 ### What data does StreamNet keep?
