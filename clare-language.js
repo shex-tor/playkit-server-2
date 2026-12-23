@@ -53,7 +53,7 @@ const SLANG = {
     wanna: 'want to', gonna: 'going to', gotta: 'have to', lemme: 'let me', gimme: 'give me', dunno: 'do not know',
     wetin: 'what', dey: 'is', na: 'is', ya: 'you', yh: 'yes', yep: 'yes', nope: 'no', thx: 'thanks',
     bro: '', bruh: '', dude: '', man: '', fam: '', sis: '', guys: '', pls: 'please', lol: '', lmao: '',
-    cant: 'cannot', cannot: 'cannot', wont: 'will not', dont: 'do not', doesnt: 'does not', isnt: 'is not',
+    whos: 'who is', cant: 'cannot', cannot: 'cannot', wont: 'will not', dont: 'do not', doesnt: 'does not', isnt: 'is not',
     didnt: 'did not', wasnt: 'was not', couldnt: 'could not', shouldnt: 'should not', arent: 'are not',
     im: 'i am', ive: 'i have', whats: 'what is', hows: 'how is', wheres: 'where is', thats: 'that is', theres: 'there is',
     downlaod: 'download', donwload: 'download', dowload: 'download', downlod: 'download', dwnload: 'download', downoad: 'download', dwonload: 'download',
@@ -90,6 +90,13 @@ const CANON_RULES = [
     [/\b(join|enter|get into|go into|come into|accept)\b (a |my |the |an )?(friend'?s? |their )?(room|scinema|invite|link|code)\b|\b(got|have|received|sent me) (a |an |the )?(link|code|invite)\b/g, 'join room link'],
     [/\b(switch|change|swap|pick|choose|play) (the |another |a different |a new )?movie (while )?(in|inside|during) (a |the )?(room|scinema)\b/g, 'host control change movie'],
     [/\b(plot|synopsis|summary|storyline|description|overview|cast|actors?|who stars|who is in|rating|runtime|how long is|details? (of|about))\b/g, 'details plot cast rating'],
+    [/\bwho (made|make|created|built|developed|trained|programmed|owns|is behind|designed|coded) (you|clare|clare ai|this ai|this assistant|this bot)\b|\b(your|clares?) (creator|developer|maker|owner)\b/g, 'clare creator organisation'],
+    [/\bwho (made|make|makes|built|builds|developed|designed|coded|programmed|started|owns|invented)\b/g, 'who organisation creator'],
+    [/\bco[- ]?founders?\b/g, 'cofounder'],
+    [/\bfound(er|ers|ed|ing)\b/g, 'founder'],
+    [/\b(ceo|chief executive( officer)?|the boss|head of (the )?(company|organi[sz]ation|auraen)|in charge of|runs the company)\b/g, 'ceo'],
+    [/\b(departments?|divisions?|branches|units|arms|sections of auraen)\b/g, 'department'],
+    [/\b(company|organi[sz]ation|firm|business|owner|owners|owns|behind (this|the|streamnet)|creator|developer|developed|built|created|invented|designed|coded|made by)\b/g, 'organisation creator'],
     // actions
     [/\b(get out of|exit|quit|log out of|walk out of|go out of|escape)\b/g, 'leave'],
     [/\b(invite|send (them )?(a |the |my )?link|bring in|add (my )?friends?)\b/g, 'invite'],
@@ -208,7 +215,7 @@ const RX = {
     thanks:    /\b(thanks?|thank you|thx|cheers|appreciate (it|that)|much obliged)\b/,
     bye:       /\b(bye|goodbye|see (you|ya)|later|good ?night|cya|gotta go|talk soon)\b/,
     howAreYou: /\bhow (are|r) (you|u)\b|\bhow'?s it going\b|\bhow have you been\b/,
-    identity:  /\b(who|what) (are|r) (you|u)\b|\byour name\b|\bare you (an? )?(ai|bot|robot|human|real)\b|\bwho made you\b/,
+    identity:  /\b(who|what) (are|r) (you|u)\b|\byour name\b|\bare you (an? )?(ai|bot|robot|human|real)\b/,
     abilities: /\bwhat (can|do) you (do|know)\b|\bhow (can|do) you help\b|^help( me)?$|\bwhat can i ask\b|\bwhat should i ask\b/,
     more:      /^(more|another( one)?|next( one)?|show (me )?more|keep going|again|something else|others?|different( ones?)?|what else|any others?|more please)\b/,
     newer:     /\b(newer|more recent|latest|brand new)\b/,
@@ -229,7 +236,7 @@ const RX = {
     problem:   /\b(wrong|nothing (works|is working)|not right|acting up|not (loading|working|playing|opening|showing|responding)|(does|do|did|will|would|is|are|was|were) ?n'?o?t (work|load|play|open|show|start|run|respond)|keeps? (freezing|stopping|crashing|buffering|loading|lagging|pausing)|stuck|freez\w*|crash\w*|black screen|blank screen|no sound|cannot|can'?t|won'?t|never|broken|error|glitch\w*|failed|fails|slow|lag\w*|buffer\w*|out of sync|not in sync|disappear\w*|missing|gone|lost)\b/,
     question:  /^(how|what|whats|what's|why|where|when|who|which|can|could|do|does|did|is|are|will|would|should|am|may|any(one)? (way|idea)|is there)\b|\?$/,
     helpCue:   /\b(how (do|can|to|does|would)|how'?s|where (is|are|do|can)|can i|can you (help|show)|is there a way|what is|what'?s (a|an|the)|why (is|does|won'?t|can'?t|isn'?t|do)|not working|doesn'?t work|won'?t (play|load|work)|can'?t (play|load|find|watch|join|download|open|see)|stuck|error|problem|issue|broken|failed|fix|trouble|help with|explain|instructions?|steps?|guide|tutorial)\b/,
-    platform:  /\b(download|stream(ing)?|watchlist|bookmark|s-?cinema|room radar|radar|watch party|watch together|invite|install|home ?screen|app\b|insights|share|trailer|subtitles?|captions?|quality|buffer(ing)?|lag|slow|account|sign ?(in|up)|log ?in|age|language badge|player|source|room|host|chat|streamnet|clare|site|website|server|capacity|notification|fullscreen|full screen)\b/,
+    platform:  /\b(auraen|sheppa|mngumi|remmy|damian pius|raymond k|founders?|co-?founders?|ceo|deepworks|auraen (platforms|studios)|download|stream(ing)?|watchlist|bookmark|s-?cinema|room radar|radar|watch party|watch together|invite|install|home ?screen|app\b|insights|share|trailer|subtitles?|captions?|quality|buffer(ing)?|lag|slow|account|sign ?(in|up)|log ?in|age|language badge|player|source|room|host|chat|streamnet|clare|site|website|server|capacity|notification|fullscreen|full screen)\b/,
 };
 
 // ── response variations ─────────────────────────────────────────────────────
