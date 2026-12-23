@@ -46,6 +46,18 @@ const shuffle = a => { const x = a.slice(); for (let i = x.length - 1; i > 0; i-
 const wordCount = s => (s.match(/\S+/g) || []).length;
 const onlyFiller = s => !String(s).replace(/\b(show|me|some|any|the|a|an|please|can|you|i|want|to|see|watch|movies?|films?|series|tv|shows?|instead|only|just|give|let'?s|try)\b/g, '').replace(/[^a-z0-9]/g, '');
 
+// Words that say "something is wrong" without saying what. If a message has nothing else, ask.
+const GENERIC = new Set(['problem', 'work', 'working', 'works', 'wrong', 'issue', 'issues', 'broken', 'error', 'fail', 'failed', 'fails',
+    'help', 'fix', 'stuck', 'site', 'website', 'app', 'page', 'thing', 'things', 'something', 'everything', 'anything', 'nothing', 'it', 'its',
+    'this', 'that', 'thats', 'is', 'are', 'not', 'no', 'my', 'the', 'a', 'an', 'today', 'again', 'now', 'please', 'just', 'keeps', 'keep', 'still',
+    'cannot', 'will', 'does', 'do', 'did', 'with', 'on', 'of', 'to', 'and', 'so', 'very', 'really', 'i', 'me', 'you', 'your', 'all', 'acting',
+    'up', 'weird', 'bad', 'off', 'glitch', 'glitchy', 'bug', 'buggy', 'crash', 'crashing', 'crashes', 'trouble', 'have', 'having', 'got', 'there', 'whats', 'what']);
+const vagueProblem = text => {
+    // plain words only: canon() would turn "keeps crashing" into topic words and hide that it is vague
+    const toks = normalize(text).replace(/[^a-z0-9'\s]/g, ' ').split(/\s+/).map(t => t.replace(/'/g, '')).filter(Boolean);
+    return toks.length > 0 && toks.every(t => GENERIC.has(t));
+};
+
 const cleanTitle = s => String(s || '')
     .replace(/[?!.]+$/g, '').replace(/^["'“”‘’]+|["'“”‘’]+$/g, '')
     .replace(/\b(please|for me|on streamnet|thanks|thank you)\s*$/i, '')
@@ -361,14 +373,32 @@ function createEngine({ tmdb, knowledge, log = () => {} }) {
                 if (phrase.length >= 2 && !RX.platform.test(normalize(phrase))) return await runTitleFlow(phrase, 'search', ctx, slots);
             }
 
-            // 2. how-to questions go to the knowledge base
+            // 2. questions about StreamNet itself go to the knowledge base
+            if (RX.problem.test(body) && wordCount(body) <= 8 && vagueProblem(body)) {
+                return pack(say('whatsWrong'), [], SUGGESTIONS.whatsWrongChips, keep, 'help');
+            }
             const platformTalk = RX.platform.test(body);
             const asksHow = RX.helpCue.test(body);
+            const isQuestion = RX.question.test(body);
+            const hasProblem = RX.problem.test(body);
             const aboutPlatform = detailsPhrase && RX.platform.test(normalize(detailsPhrase));
-            const discoveryish = hasSlot(slots) || RX.similar.test(raw) || RX.recommend.test(body);
-            if ((platformTalk && (asksHow || aboutPlatform || (!discoveryish && wordCount(body) <= 7))) ||
-                (asksHow && !discoveryish && !detailsPhrase && knowledge && (knowledge.best(body) || {}).confident)) {
-                return answerHelp(raw, keep);
+            const discoveryish = hasSlot(slots) || RX.similar.test(raw) || RX.recommend.test(body) || RX.surprise.test(body) ||
+                (RX.person.test(raw) && !slots.list) || (!!detailsPhrase && !aboutPlatform) || (RX.find.test(raw) && !platformTalk);
+            const kb = knowledge ? knowledge.best(body) : null;
+            const words = wordCount(body);
+
+            // A near-exact match for a question people ask is trusted even when the message also
+            // mentions a genre or a place ("how do I find k-dramas"). Otherwise a movie request wins.
+            const askedAsQuestion = isQuestion || asksHow || hasProblem;
+            const resembles = !!(kb && kb.confident && kb.sim >= 0.45);
+            // a plain statement only counts as a StreamNet question when it closely matches one
+            const knowsIt = !!(kb && kb.confident && (askedAsQuestion || platformTalk || kb.sim >= 0.45) &&
+                (!discoveryish || (resembles && askedAsQuestion)));
+            const mediaTalk = /\b(movie|film|video|series|episode|trailer|stream|site|app|page|website|player|download|room|screen|sound|audio)\b/i.test(body);
+            if ((platformTalk && (asksHow || aboutPlatform || (!discoveryish && words <= 7))) ||
+                (knowsIt && (isQuestion || asksHow || hasProblem || platformTalk || words >= 3)) ||
+                (hasProblem && mediaTalk && !discoveryish && kb)) {
+                return answerHelp(raw, keep, kb);
             }
 
             // 3. "more", "newer", "as series" and other follow-ups
@@ -416,11 +446,10 @@ function createEngine({ tmdb, knowledge, log = () => {} }) {
             if (slots.type && !hasSlot(slots) && onlyFiller(body)) return await runPlan({ ...planFromSlots(slots, null), intent: 'popular' }, ctx, null);
 
             // 5. a short message that is not a question is probably a title or a name
-            if (wordCount(raw) <= 5 && !/\?$/.test(raw)) return await runTitleFlow(cleanTitle(raw), 'search', ctx, slots);
+            if (wordCount(raw) <= 5 && !isQuestion && !hasProblem) return await runTitleFlow(cleanTitle(raw), 'search', ctx, slots);
 
-            // 6. last chance in the docs, then a polite fallback
-            const kb = knowledge && knowledge.best(body);
-            if (kb && kb.confident) return answerHelp(raw, keep);
+            // 6. last chance in the docs, then ask what they meant instead of a dead end
+            if (kb && (kb.confident || kb.candidates.length)) return answerHelp(raw, keep, kb);
             return pack(say('fallback'), [], SUGGESTIONS.start, keep, 'fallback');
         } catch (e) {
             log('respond failed:', e && e.message);
@@ -429,14 +458,21 @@ function createEngine({ tmdb, knowledge, log = () => {} }) {
     }
 
     // ── flows ────────────────────────────────────────────────────────────────
-    function answerHelp(raw, keep) {
-        const kb = knowledge && knowledge.best(raw);
+    function answerHelp(raw, keep, known) {
+        const kb = known || (knowledge && knowledge.best(raw));
         if (kb && kb.confident) {
-            const sugg = kb.related.slice(0, 2).concat(SUGGESTIONS.afterHelp).slice(0, 3);
-            return pack(`${say('help')}\n\n${brief(kb.text)}`, [], sugg, keep, 'help');
+            const sugg = kb.related.slice(0, 3);
+            if (sugg.length < 2) sugg.push("What's trending?");
+            const opener = pick(R.helpBy[kb.type] || R.helpBy.how);
+            return pack(`${opener}\n\n${brief(kb.text)}`, [], sugg, keep, 'help');
         }
-        if (kb && kb.score >= 1.2) {
-            return pack(`This looks like what you're after:\n\n${brief(kb.text)}`, [], SUGGESTIONS.afterHelp, keep, 'help');
+        if (kb && kb.candidates && kb.candidates.length) {
+            // not sure: say what it looks like, and let them pick the closest question
+            const first = kb.candidates[0];
+            const lead = kb.candidates.length === 1 || kb.score >= 6
+                ? `I think you're asking: **${first}**\n\n${brief(kb.text, 420)}`
+                : pick(R.clarify);
+            return pack(lead, [], kb.candidates.concat(kb.candidates.length === 1 ? SUGGESTIONS.afterHelp : []).slice(0, 4), keep, 'help');
         }
         return pack(say('helpMiss'), [], SUGGESTIONS.afterHelp, keep, 'help');
     }
