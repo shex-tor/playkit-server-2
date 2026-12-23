@@ -95,6 +95,7 @@ const TOPICS = {
     browse:    ['search', 'genre', 'category', 'browse', 'insights', 'hero', 'banner', 'find', 'country', 'language', 'similar'],
     account:   ['account', 'free', 'cost', 'pay', 'privacy', 'data', 'safe', 'kid', 'age'],
     clare:     ['clare', 'assistant', 'recommend'],
+    org:       ['auraen', 'founder', 'cofounder', 'ceo', 'organisation', 'creator', 'department', 'deepwork', 'studio', 'sheppa', 'mngumi', 'remmy', 'damian', 'pius', 'raymond'],
 };
 
 function stem(w) {
