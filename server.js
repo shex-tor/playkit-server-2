@@ -52,8 +52,8 @@ app.use(express.static('public'));
 // =============================================================================
 // CONFIGURATION — API keys live here only, never in the frontend
 // =============================================================================
-const TMDB_KEY = '480f73d92f9395eb2140f092c746b3bc';
-const YT_KEY   = 'AIzaSyB3YRLnHIsJyzcktFLBROO-UkfW5wKwD-Q';
+const TMDB_KEY = process.env.TMDB_KEY || '480f73d92f9395eb2140f092c746b3bc';
+const YT_KEY   = process.env.YT_KEY || 'AIzaSyB3YRLnHIsJyzcktFLBROO-UkfW5wKwD-Q';
 
 const TMDB_BASE = 'https://api.themoviedb.org/3';
 const YT_BASE   = 'https://www.googleapis.com/youtube/v3';
@@ -1133,7 +1133,8 @@ try {
 }
 
 // YouTube Proxy
-app.get('/api/youtube/*', async (req, res) => {
+app.get('/api/youtube/*', async (req, res, next) => {
+    if (req.params[0] === 'download') return next(); // the trailer download route is below
     try {
         const ytPath = req.params[0];
         const query  = { ...req.query, key: YT_KEY };
