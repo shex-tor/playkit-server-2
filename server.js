@@ -1527,7 +1527,7 @@ const attachWatchParty = (() => {
         String(v == null ? '' : v).replace(/[\u0000-\u001f\u007f\u200b-\u200f\u202a-\u202e]/g, '').trim().slice(0, max);
 
     // ── VoSC (Voice over S-Cinema): LiveKit tokens. Keys come from the environment only. ──
-    const LK_URL = process.env.LIVEKIT_URL, LK_KEY = process.env.LIVEKIT_API_KEY, LK_SECRET = process.env.LIVEKIT_API_SECRET;
+    const [LK_URL, LK_KEY, LK_SECRET] = ['URL', 'API_KEY', 'API_SECRET'].map(k => (process.env['LIVEKIT_' + k] || '').trim());
     const lkReady = !!(LK_URL && LK_KEY && LK_SECRET);
     const lkRoom = room => `vosc-${room.code}-${room.createdAt}`;
     function lkJwt(claims, seconds) {
