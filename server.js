@@ -1526,6 +1526,24 @@ const attachWatchParty = (() => {
     const clean = (v, max) =>
         String(v == null ? '' : v).replace(/[\u0000-\u001f\u007f\u200b-\u200f\u202a-\u202e]/g, '').trim().slice(0, max);
 
+    // ── VoSC (Voice over S-Cinema): LiveKit tokens. Keys come from the environment only. ──
+    const LK_URL = process.env.LIVEKIT_URL, LK_KEY = process.env.LIVEKIT_API_KEY, LK_SECRET = process.env.LIVEKIT_API_SECRET;
+    const lkReady = !!(LK_URL && LK_KEY && LK_SECRET);
+    const lkRoom = room => `vosc-${room.code}-${room.createdAt}`;
+    function lkJwt(claims, seconds) {
+        const enc = o => Buffer.from(JSON.stringify(o)).toString('base64url');
+        const now = Math.floor(Date.now() / 1000);
+        const body = `${enc({ alg: 'HS256', typ: 'JWT' })}.${enc({ iss: LK_KEY, nbf: now - 10, exp: now + seconds, ...claims })}`;
+        return `${body}.${crypto.createHmac('sha256', LK_SECRET).update(body).digest('base64url')}`;
+    }
+    function lkRemove(room, pid) {
+        if (!lkReady) return;
+        const name = lkRoom(room);
+        axios.post(`${LK_URL.replace(/^ws/, 'http')}/twirp/livekit.RoomService/RemoveParticipant`, { room: name, identity: pid },
+            { headers: { Authorization: `Bearer ${lkJwt({ video: { roomAdmin: true, room: name } }, 60)}` } })
+            .catch(() => {});   // they may never have joined voice
+    }
+
     // Google-Meet style code: xxx-xxxx-xxx (10 random letters, 26^10 ≈ 1.4e14)
     function formatCode(letters) {
         return `${letters.slice(0, 3)}-${letters.slice(3, 7)}-${letters.slice(7, 10)}`;
@@ -1607,6 +1625,7 @@ const attachWatchParty = (() => {
             if (!m) return;
             clearTimeout(m.awayTimer);
             room.members.delete(pid);
+            lkRemove(room, pid);
             if (m.socketId) {
                 const sock = ns.sockets.get(m.socketId);
                 if (sock) { sock.leave(room.code); sock.data.code = null; sock.data.pid = null; }
@@ -1790,6 +1809,18 @@ const attachWatchParty = (() => {
                 system(ctx.room, 'host', target.name);
                 broadcastRoster(ctx.room);
                 ack({ ok: true });
+            });
+
+            on('party:voice', (d, ack) => {
+                const ctx = getCtx(socket);
+                if (!ctx) return ack({ ok: false, error: 'not_in_room' });
+                if (!lkReady) return ack({ ok: false, error: 'voice_off' });
+                const token = lkJwt({
+                    sub: ctx.me.pid, name: ctx.me.name,
+                    video: { room: lkRoom(ctx.room), roomJoin: true, canSubscribe: true, canPublish: true,
+                             canPublishData: false, canPublishSources: ['microphone'] },
+                }, 6 * 60 * 60);
+                ack({ ok: true, url: LK_URL, token });
             });
 
             // ── ephemeral messaging (relayed, never stored) ─────────────────────
